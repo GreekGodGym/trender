@@ -1,0 +1,16 @@
+{
+  "id": "./training-v3.html",
+  "start_url": "./training-v3.html",
+  "scope": "./",
+  "display": "standalone",
+  "name": "Training V3",
+  "short_name": "Training V3",
+  "theme_color": "#060709",
+  "background_color": "#060709",
+  "icons": [
+    {
+      "src": "./icon-v3.png",
+      "sizes": "512x512", "type": "image/png"
+    }
+  ]
+}
