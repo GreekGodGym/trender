@@ -1,15 +1,42 @@
-const C='zhurnal-v1';
-const FILES=['./','./index.html','./manifest.webmanifest','./icon.png'];
-self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()));});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
-const withTimeout=(p,ms)=>new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('timeout')),ms);p.then(r=>{clearTimeout(t);res(r);},e=>{clearTimeout(t);rej(e);});});
-self.addEventListener('fetch',e=>{
-  const req=e.request;if(req.method!=='GET')return;const url=new URL(req.url);
-  if(url.origin===location.origin){
-    // свежая версия из сети, если связь есть; иначе сохранённая
-    e.respondWith(withTimeout(fetch(req),3000).then(r=>{if(r.ok){const cp=r.clone();caches.open(C).then(c=>c.put(req,cp));}return r;})
-      .catch(()=>caches.match(req).then(r=>r||caches.match('./index.html'))));
-  }else if(/fonts\.(googleapis|gstatic)\.com$/.test(url.hostname)){
-    e.respondWith(caches.match(req).then(r=>r||fetch(req).then(res=>{const cp=res.clone();caches.open(C).then(c=>c.put(req,cp));return res;}).catch(()=>new Response('',{status:504}))));
-  }
+'use strict';
+const base=self.registration.scope;
+const prefix='trender:'+base+':';
+const cacheName=prefix+'dual-1';
+const url=name=>new URL(name,base).href;
+const required=['index.html','training-v3.html','training-v3.webmanifest','icon-v3.png'];
+const optional=['manifest.webmanifest','icon.png'];
+const paths=new Set([...required,...optional].map(url));
+const alias=new Map([['','index.html'],['index_v3.html','training-v3.html']].map(([a,b])=>[url(a),url(b)]));
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const store=await caches.open(cacheName);
+ await store.addAll(required.map(n=>new Request(url(n),{cache:'reload'})));
+ await Promise.allSettled(optional.map(n=>store.add(new Request(url(n),{cache:'reload'}))));
+ await self.skipWaiting();
+})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+ const keys=await caches.keys();
+ await Promise.all(keys.filter(k=>k.startsWith(prefix)&&k!==cacheName).map(k=>caches.delete(k)));
+ await self.clients.claim();
+})()));
+self.addEventListener('fetch',event=>{
+ const req=event.request,u=new URL(req.url);
+ if(req.method!=='GET'||req.headers.has('range'))return;
+ const font=['fonts.googleapis.com','fonts.gstatic.com'].includes(u.hostname);
+ if(!font){u.search='';u.hash=''}
+ const key=alias.get(u.href)||u.href;
+ if(!paths.has(key)&&!font)return;
+ const cache=caches.open(cacheName);
+ const cached=cache.then(c=>c.match(key)).catch(()=>null);
+ // Cache only successful responses. Keep the network refresh alive on slow connections.
+ const request=async()=>{
+   if(font){const hit=await cached;if(hit)return {r:hit}}
+   const r=await fetch(key,{cache:'no-cache',credentials:font?'omit':'same-origin'});
+   if(!r.ok||r.redirected)throw Error('offline');
+   const copy=r.clone();
+   return {r,write:cache.then(c=>c.put(key,copy)).catch(()=>{} )};
+ };
+ const net=request();
+ event.waitUntil(net.then(x=>x.write).catch(()=>{}));
+ const offline=async()=>await cached||new Response('Нет сети. Открой трекер при подключении к интернету.',{status:503,headers:{'Content-Type':'text/plain;charset=utf-8'}});
+ event.respondWith(Promise.race([net.then(x=>x.r).catch(offline),new Promise(resolve=>setTimeout(async()=>{const hit=await cached;if(hit)resolve(hit)},2500))]));
 });

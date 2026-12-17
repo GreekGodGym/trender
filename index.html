@@ -450,8 +450,10 @@ input[type="date"]::-webkit-calendar-picker-indicator{margin:0}
 .dy[aria-pressed="true"]>b{background:var(--wk);color:var(--on-wk)}
 .st-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px}
 @media (prefers-reduced-motion: reduce){.rk-p{transition:none}}
-</style></head><body>
-<header class="top"><div class="wrap"><span class="brand">Журнал подходов</span><div id="rest" class="rest" hidden></div><span class="top-meta" id="top-meta"></span></div></header>
+#shared-warning{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;background:#ffe787;color:#111;z-index:10000;padding:12px;font:14px system-ui}
+ .swap{border:1px solid var(--line);border-radius:24px;padding:8px 12px;color:var(--ink);background:var(--surface-2);font:600 14px system-ui;white-space:nowrap}.swap i{color:var(--accent);margin-right:5px;font-weight:900}.top .wrap{align-items:center}.top.timing .swap{font-size:12px;padding:6px}.top .wrap{gap:6px}.dualinfo p{margin:8px 0}.dualinfo .btn{display:block;text-align:center}
+ </style></head><body>
+<header class="top"><div class="wrap"><button class="swap" onclick="switchDesign()" aria-label="Сменить оформление"><i>⇄</i>Классика</button><div id="rest" class="rest" hidden></div><span class="top-meta" id="top-meta"></span></div></header>
 <main class="wrap" id="view"></main>
 <nav class="tabs" aria-label="Разделы"><div class="wrap" id="tabs"></div></nav>
 <div id="sheet" hidden></div>
@@ -475,7 +477,105 @@ const F={WU:1,DROP:2,HELP:4,UNI:8,X:16};
 const MON=['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек'];
 const MONF=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const WD=['вс','пн','вт','ср','чт','пт','сб'];
-const KEY='zhurnal.v1', UIKEY='zhurnal.ui';
+const MODERN=false;
+const KEY='zhurnal.shared.v1',UIKEY='zhurnal.ui.shared';
+let lastRaw=null,baseline='',blocked=false;
+function unionJournal(dst,src){
+ const ids=new Map(dst.workouts.map(w=>[w.id,w]));
+ let added=0,skipped=0;
+ for(const w of src.workouts){
+  if(!w?.d||!w.id||!Array.isArray(w.ex))continue;
+  const prev=ids.get(w.id);
+  if(prev){if(JSON.stringify(prev)!==JSON.stringify(w))skipped++;continue}
+  ids.set(w.id,w);added++;
+ }
+ dst.workouts=[...ids.values()];
+ dst.bw=[...new Map([...(src.bw||[]).filter(x=>Array.isArray(x)&&x.length>=2),...(dst.bw||[])]).entries()];
+ for(const k of ['custom','goals','voice'])if(src[k])dst[k]={...src[k],...dst[k]};
+ return {added,skipped}
+}
+function seedShared(){
+ const get=k=>{const x=JSON.parse(localStorage.getItem(k)||'null');return x?.v===1&&Array.isArray(x.workouts)?x:null};
+ const a=get('zhurnal.v1'),b=get('zhurnal.v3');
+ const score=x=>Math.max(0,...(x?.workouts||[]).map(w=>Number(String(w.id).match(/^a-(\d+)$/)?.[1])||Number(String(w.d).replaceAll('-',''))||0));
+ const primary=!!b&&(!a||score(b)>score(a)||(score(a)===score(b)&&MODERN));
+ const dst=(primary?b:a)||b||get('zhurnal.v2')||blank(),other=primary?a:b;
+ if(other){
+  const {added,skipped}=unionJournal(dst,other);
+  dst.migration='Объединены V1 и V3. Дополнительных тренировок: '+added+'. Различий при одинаковом ID: '+skipped+'. При совпадениях сохранены записи и план из '+(primary?'V3':'V1')+'.';
+ }
+ return dst
+}
+function warnSync(msg){
+ let el=document.getElementById('shared-warning');
+ if(!el){el=document.createElement('div');el.id='shared-warning';el.setAttribute('role','alert');document.body.append(el)}
+ el.textContent=msg
+}
+function initShared(){
+ S=blank();
+ try{
+  lastRaw=localStorage.getItem(KEY);
+  const x=lastRaw===null?seedShared():JSON.parse(lastRaw);
+  if(x?.v!==1||!Array.isArray(x.workouts))throw Error();
+  S=Object.assign(blank(),x);baseline=lastRaw||'';
+ }catch{blocked=true;storageOK=false;warnSync('Не удалось прочитать журнал. Запись отключена, чтобы сохранить исходные данные.')}
+}
+function flush(){
+ if(blocked)return false;
+ clearTimeout(saveT);
+ try{
+  const value=JSON.stringify(S);
+  if(value===baseline)return true;
+  if(localStorage.getItem(KEY)!==lastRaw){
+    blocked=true;storageOK=false;
+    warnSync('В другой вкладке есть изменения. Здесь запись приостановлена. Сохрани свою копию в «Данных» и обнови страницу.');
+    return false
+  }
+  localStorage.setItem(KEY,value);
+  baseline=lastRaw=value;storageOK=true;document.getElementById('shared-warning')?.remove();return true
+ }catch{storageOK=false;warnSync('Сохранить не удалось. Не закрывай страницу, выгрузи копию в «Данных».');return false}
+}
+function refreshShared(){
+ if(blocked)return;
+ try{
+  const raw=localStorage.getItem(KEY);if(raw===lastRaw)return;
+  if(JSON.stringify(S)!==baseline){flush();return}
+  const x=JSON.parse(raw);
+  if(x?.v!==1||!Array.isArray(x.workouts))throw Error();
+  clearTimeout(saveT);clearTimeout(advT);clearTimeout(fxT);
+  S=Object.assign(blank(),x);lastRaw=raw;baseline=JSON.stringify(S);
+  IDX=null;METRIC={};ST.adv=null;ST.confirm=null;ST.summary=null;ST.week=null;ST.day=null;ED.on=false;
+  if(PK){PK=null;renderPicker()}
+  document.querySelector('dialog.goaledit')?.close();
+  render()
+ }catch{warnSync('Не удалось обновить журнал. Перезагрузи страницу.')}
+}
+window.addEventListener('storage',e=>{if(e.key===KEY)refreshShared()});
+window.addEventListener('pageshow',refreshShared);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshShared()});
+window.addEventListener('pagehide',flush);
+function switchDesign(){
+ if(!flush())return;
+ saveUI();
+ location.replace(MODERN?'./index.html':'./training-v3.html')
+}
+function addOnly(txt){
+ try{
+ const x=JSON.parse(txt);
+ if(x.app!=='zhurnal'||!Array.isArray(x.workouts)||x.workouts.some(w=>!w?.id||!w.d||!Array.isArray(w.ex)||w.ex.some(e=>!Array.isArray(e.sets))))throw Error();
+ const fresh=!S.workouts.length;
+ const {added,skipped}=unionJournal(S,x);
+ if(fresh&&validPlan(x.plan)&&x.planVer===PLAN_VER)S.plan=x.plan;
+ fixOldWeeks();touch();
+ DM.msg={ok:1,t:'Добавлено тренировок: '+added+'. Совпадающие записи оставлены как есть. Из них отличаются: '+skipped+'.'};
+ if(!flush())DM.msg={t:'Не удалось сохранить изменения.'}
+ }catch{DM.msg={t:'Не удалось прочитать копию журнала.'}}
+ render()
+}
+document.addEventListener('change',async ev=>{
+ const t=ev.target;if(t.id!=='merge-file'||!t.files?.length)return;
+ const f=t.files[0];t.value='';try{addOnly(await f.text())}catch{warnSync('Не удалось прочитать файл.')}
+});
 
 /* ---------- helpers ---------- */
 const $=(s,r=document)=>r.querySelector(s);
@@ -506,18 +606,16 @@ function fixOldWeeks(){
   return n;
 }
 function load(){
-  S=blank();
-  try{const raw=localStorage.getItem(KEY);if(raw){const o=JSON.parse(raw);if(o&&o.v===1)S=Object.assign(blank(),o);}}catch(e){storageOK=false;}
+  initShared();
   if(!S.workouts.length&&typeof SEED!=='undefined'&&SEED){S.workouts=expandSeed(SEED.w);S.bw=SEED.bw.map(x=>x.slice());flush();}
   if(!validPlan(S.plan)){S.plan=clonePlan(PLAN);S.planVer=PLAN_VER;flush();}
   fixOldWeeks();
   if(S.planVer!==PLAN_VER){S.plan=clonePlan(PLAN);S.planVer=PLAN_VER;flush();
     ST.flash='План тренировок обновлён до новой версии. Изменённые упражнения отмечены жёлтым. История, веса и рекорды на месте.';}
 }
-function flush(){try{localStorage.setItem(KEY,JSON.stringify(S));storageOK=true;}catch(e){storageOK=false;}}
 function touch(){IDX=null;METRIC={};clearTimeout(saveT);saveT=setTimeout(flush,200);}
 let UI={tab:'train',ex:'ohp',grp:'Спина'};
-try{Object.assign(UI,JSON.parse(localStorage.getItem(UIKEY)||'{}'));}catch(e){}
+try{Object.assign(UI,JSON.parse(localStorage.getItem(UIKEY)||localStorage.getItem(MODERN?'zhurnal.ui.v3':'zhurnal.ui')||'{}'));}catch(e){}
 function saveUI(){try{localStorage.setItem(UIKEY,JSON.stringify(UI));}catch(e){}}
 
 /* ---------- catalog ---------- */
@@ -1179,6 +1277,11 @@ function viewData(){
   const nW=S.workouts.length,nA=S.workouts.filter(w=>w.src==='a').length,nS=S.workouts.reduce((a,w)=>a+w.ex.reduce((b,e)=>b+e.sets.filter(s=>s.r>0).length,0),0);
   const first=idx().ws[0];
   return `${banners()}<h2>Данные</h2>
+ <div class="card dualinfo"><h3>Один журнал · два оформления</h3><button class="btn wide" onclick="switchDesign()">Перейти в ${MODERN?'классику':'V3'}</button>
+ <p class="small">Переключайся внутри одной иконки. Тренировки, план, вес тела и цели общие. Сброс затронет оба оформления.</p>
+ ${S.migration?'<p class="muted small">'+esc(S.migration)+'</p>':''}
+ <label class="btn quiet wide" for="merge-file">Добавить недостающие записи</label><input id="merge-file" type="file" accept=".json,application/json,text/plain" hidden>
+ <p class="small muted">Из копии JSON. Совпадающие ID и текущие цели сохранятся. План переносится только в пустой журнал.</p></div>
   <div class="card"><h3>Что хранится на этом устройстве</h3><p>${nW} тренировок, ${nS} подходов${first?', с '+fmtD(first.d):''}. Из них записано здесь: ${nA}.</p>
   <p class="muted small">Записи лежат только в этом браузере на телефоне. На сервер они не уходят. ${S.backupAt?'Последняя копия: '+new Date(S.backupAt).toLocaleDateString('ru-RU')+'.':'Копию ещё не сохраняли.'}</p></div>
   ${DM.msg?`<div class="notice ${DM.msg.ok?'ok':''}">${esc(DM.msg.t)}</div>`:''}
@@ -1188,9 +1291,9 @@ function viewData(){
   <div class="card"><h3>Загрузить копию</h3><p class="small">Тренировки из файла добавятся к уже записанным. Совпадающие заменятся версией из файла.</p>
   <label class="btn quiet wide" for="imp-file" style="text-align:center;display:block">Выбрать файл</label><input id="imp-file" type="file" accept=".json,application/json,text/plain" data-field="imp-file" hidden>
   ${DM.paste?`<label class="field" for="imp-text">Текст копии<textarea id="imp-text" rows="5" placeholder="Вставьте сюда текст копии"></textarea></label><button class="btn quiet wide" data-act="imp-text">Загрузить из текста</button>`:`<button class="link" data-act="show-paste">Вставить текст вместо файла</button>`}</div>
-  <div class="card"><h3>Сброс</h3>${DM.confirmReset?`<p>Удалить все записи с этого устройства? Без копии их не вернуть.</p><div class="row"><button class="btn danger" data-act="reset-yes">Удалить всё</button><button class="btn quiet" data-act="reset-no">Отмена</button></div>`:`<button class="link" data-act="reset">Удалить все записи с устройства</button>`}</div>`;
+  <div class="card"><h3>Сброс</h3>${DM.confirmReset?`<p>Удалить общий журнал сразу в классике и V3? Без копии их не вернуть.</p><div class="row"><button class="btn danger" data-act="reset-yes">Удалить в обоих оформлениях</button><button class="btn quiet" data-act="reset-no">Отмена</button></div>`:`<button class="link" data-act="reset">Удалить все записи с устройства</button>`}</div>`;
 }
-function exportJSON(){return JSON.stringify({app:'zhurnal',v:1,exported:new Date().toISOString(),workouts:S.workouts,bw:S.bw,custom:S.custom,plan:S.plan,planVer:S.planVer});}
+function exportJSON(){return JSON.stringify({app:'zhurnal',v:1,exported:new Date().toISOString(),workouts:S.workouts,bw:S.bw,custom:S.custom,plan:S.plan,planVer:S.planVer,goals:S.goals,voice:S.voice});}
 function markBackup(){S.backupAt=Date.now();S.backupMark=S.workouts.filter(w=>w.src==='a'&&w.done).length;flush();}
 async function doExport(){
   const json=exportJSON();const name='zhurnal-'+todayISO()+'.json';
@@ -1213,7 +1316,11 @@ function importText(txt){
   for(const w of o.workouts){if(!w||!w.id||!w.d||!Array.isArray(w.ex))continue;if(byId.has(w.id))upd++;else add++;byId.set(w.id,w);}
   S.workouts=[...byId.values()];
   const bw=new Map(S.bw.map(x=>[x[0],x[1]]));for(const x of o.bw||[])if(Array.isArray(x))bw.set(x[0],x[1]);S.bw=[...bw.entries()];
-  fixOldWeeks();Object.assign(S.custom,o.custom||{});let planNote='';if(validPlan(o.plan)&&o.planVer===PLAN_VER){S.plan=o.plan;planNote=' План из копии загружен.';}
+  if(o.goals&&typeof o.goals==='object')for(const [id,t] of Object.entries(o.goals)){
+ if(!Object.hasOwn(Object.prototype,id)&&Number.isFinite(t?.w)&&t.w>=0&&Number.isInteger(t.r)&&t.r>0)(S.goals??={})[id]={w:t.w,r:t.r};
+ }
+ if(o.voice&&typeof o.voice==="object")S.voice={...S.voice,...o.voice};
+ fixOldWeeks();Object.assign(S.custom,o.custom||{});let planNote='';if(validPlan(o.plan)&&o.planVer===PLAN_VER){S.plan=o.plan;planNote=' План из копии загружен.';}
   touch();flush();DM.msg={ok:1,t:`Загружено: новых тренировок ${add}, обновлено ${upd}.`+planNote};DM.paste=false;render();
 }
 
@@ -1924,8 +2031,8 @@ let rsT=null;window.addEventListener('resize',()=>{clearTimeout(rsT);rsT=setTime
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flush();});
 
 try{document.documentElement.lang='ru';}catch(e){}
-load();render();
+load();flush();render();
 setTimeout(()=>{const w=active();if(w&&UI.tab==='train'&&w.ex.some(e=>e.sets.some(s=>s.r>0))){const c=markCurrent();if(c)scrollToRow($('#set-'+c.ei+'-'+c.si),true);}},300);
 
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});</script>
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});</script>
 </body></html>
